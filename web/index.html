@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>投递簿 · 求职工作台</title>
+    <link rel="stylesheet" href="/web/style.css" />
+    <script defer src="/web/app.js"></script>
+  </head>
+  <body>
+    <aside>
+      <div class="brand">
+        <svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true">
+          <path
+            d="M4 6h17v20H4zM9 12h7m-7 5h5M18 19l10-10m-7 0h7v7"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2.4"
+            stroke-linejoin="round"
+          /></svg
+        >投递簿
+      </div>
+      <nav id="nav"></nav>
+      <footer>个人工作区<br />数据保存在本机</footer>
+    </aside>
+    <main>
+      <div id="task"></div>
+      <div id="content">正在读取本地工作区…</div>
+    </main>
+    <dialog id="modal"></dialog>
+    <div role="status" id="notice" hidden></div>
+  </body>
+</html>
