@@ -132,7 +132,7 @@ function setupSearch() {
 const outcomeText = {
   queued:"排队中", login:"等待登录", searching:"搜索中", done:"已搜索", capped:"已达上限",
   no_login:"登录未完成", not_run:"未执行", sending:"执行中", uncertain:"结果待核实",
-  submitted:"已执行", already:"此前已处理", skipped:"已跳过",
+  submitted:"已执行", already:"此前已处理", skipped:"已跳过", partial:"部分完成",
   limit:"平台限额", needs_login:"需要登录", failed:"执行失败"
 };
 const runText = {running:"进行中", completed:"已完成", partial:"部分完成", interrupted:"已中断", stopped:"已停止"};
@@ -152,16 +152,17 @@ function activityCard(kind, batch) {
   const live = batch.status==="running";
   const active = live && items.find(i=>["login","sending","searching"].includes(i.status));
   const job = active && S.jobs.find(j=>j.id===active.id);
-  const current = job ? [S.sites[active.site],job.company,job.title,outcomeText[active.status]].filter(Boolean).join(" · ") : batch.message;
+  const current = job ? [S.sites[active.site],job.company,job.title,active.step||outcomeText[active.status]].filter(Boolean).join(" · ") : batch.message;
   const stats = sending ? [
     ["已执行",count("submitted")],["此前已处理",count("already")],
+    ...(count("partial")?[["部分完成",count("partial")]]:[]),
     ["异常或跳过",count("failed","skipped","limit","needs_login","no_login")],
     ["中断待核实",count("uncertain")],[live?"排队中":"未执行",count("not_run","queued")]
   ] : [["新增岗位",items.reduce((sum,i)=>sum+i.added,0)],["已搜索",count("done")],["未搜索",count("no_login","capped","not_run","failed")]];
   const opened = $("#details-"+kind)?.open ?? (analytics && sending);
   const details = items.map(item=>{
     const j = sending ? byId(item.id) : null;
-    const name = j ? [item.action==="inquire"&&"只问实习",j.title,j.company].filter(Boolean).join(" · ") : [item.keyword,item.city||"不限城市"].join(" · ");
+    const name = j ? [asksInternship(item.action)&&contactModes[item.action],j.title,j.company].filter(Boolean).join(" · ") : [item.keyword,item.city||"不限城市"].join(" · ");
     const result = j ? (item.result || "") : item.error || (item.status==="done"?("新增 "+item.added+" 个岗位"):"");
     return `<div class="batch-row"><span>${html(S.sites[item.site])}</span><div>${html(name)}<small>${html(result)}</small></div><span>${html(outcomeText[item.status])}</span>${j?btn("open:"+j.id,j.stage,"link"):""}</div>`;
   }).join("");

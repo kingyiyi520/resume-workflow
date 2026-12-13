@@ -221,7 +221,7 @@ const eligible = (j) =>
   j.url &&
   !j.reason &&
   !j.attempted &&
-  (j.action!=="inquire" || (isChatSite(j) && j.reply==="未询问" && j.kind!=="不招实习")) &&
+  (!asksInternship(j.action) || (isChatSite(j) && j.reply==="未询问" && j.kind!=="不招实习")) &&
   !["shixi", "nowcoder"].includes(j.site);
 const byId = (id) => S.jobs.find((j) => j.id === id);
 function detail(j, ask=false) {
@@ -249,20 +249,22 @@ function reviewJobs(jobs) {
       if (!jobs.length || jobs.some(j => !j || !eligible(j))) throw Error("该岗位不满足发送条件，请检查筛选原因或沟通记录");
       if (jobs.length > 20) throw Error("每批最多核对 20 个岗位");
       const onlyAsk=jobs.every(j=>j.action==="inquire");
+      const combined=jobs.filter(j=>j.action==="inquire_apply").length;
       approved = Object.fromEntries(jobs.map((j) => [j.id, j.approval]));
       popup(
         "核对 " + jobs.length + " 个岗位",
         (onlyAsk?"<p>仅发送以下实习问句，不点击简历投递。若没有聊天入口则跳过。</p>":"<p>确认后将以当前浏览器账号真实发送，请核对每个岗位的操作、链接和站内默认简历。</p>") +
+          (combined?`<p>问实习并投简历的 ${combined} 个岗位仅使用站内简历。${combinedHint}</p>`:"") +
           jobs
             .map(
               (j) =>
-                `<div class="line"><b>${html(j.title)} · ${html(j.company)}</b><p>${S.sites[j.site]} · <a href="${html(j.url)}" target="_blank" rel="noreferrer">${html(j.url)}</a></p><pre>${html(deliveryWording(j))}</pre></div>`,
+                `<div class="line"><b>${html([j.title,j.company].filter(Boolean).join(" · "))}</b><p>${S.sites[j.site]} · <a href="${html(j.url)}" target="_blank" rel="noreferrer">${html(j.url)}</a></p><pre>${html(deliveryWording(j))}</pre></div>`,
             )
             .join("") +
           (jobs.some((j) => j.site === "generic")
             ? '<label class="gap">本批所有企业官网岗位共用附件（选填，PDF ≤ 10 MB）<input type="file" id="pdf" accept=".pdf"></label>'
             : "") +
-          btn("send", onlyAsk?"确认发送实习问句":"确认并实际发送", "primary"),
+          btn("send", onlyAsk?"确认发送实习问句":combined===jobs.length?"确认询问并投简历":"确认并实际发送", "primary"),
       );
     }
 
@@ -453,7 +455,7 @@ document.addEventListener("submit", async (e) => {
       const review=e.submitter?.id==="review-inquiry";
       const job=byId(form.dataset.id);
       if(review){
-        if(data.action!=="inquire"||!data.inquiry_text.trim())throw Error("请填写实习问句");
+        if(!asksInternship(data.action)||!data.inquiry_text.trim())throw Error("请填写实习问句");
         data.stage="待确认";
       }
       if(!job.attempted&&data.inquiry_text===job.template)data.inquiry_text="";

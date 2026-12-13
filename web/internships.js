@@ -1,4 +1,7 @@
 let internFilter = "";
+const contactModes = {apply:"常规投递", inquire:"只问实习", inquire_apply:"问实习并投简历"};
+const asksInternship = action => action==="inquire" || action==="inquire_apply";
+const combinedHint = "先发问句，看到聊天记录后立即尝试投递站内简历，无需等对方回复。需要对方同意或选择简历时，请到原站继续。";
 function internshipControls() {
   const a = S.availability;
   const summary = [a.start && `${a.start} 起`, a.days && `每周 ${a.days} 天`,
@@ -11,7 +14,9 @@ function internshipControls() {
           ${(draft.kind||"不限")===kind?"checked":""}><span>${kind}</span></label>`).join("")}</div>
       ${btn("availability","实习偏好","link")}
     </div>
-    <div class="row"><label><input type="checkbox" name="inquire" ${draft.action==="inquire"?"checked":""}>新岗位只问实习，不投简历</label>
+    <div class="row"><b>沟通方式</b>
+    <div class="kind-options contact-options">${Object.entries(contactModes).map(([key,label])=>`<label>
+      <input type="radio" name="contact" value="${key}" ${(draft.action||"apply")===key?"checked":""}><span>${label}</span></label>`).join("")}</div>
     <small>${html(summary || "可填写到岗时间、每周出勤和实习时长")}</small></div>
     <small id="intern-hint"></small></div>`;
 }
@@ -20,18 +25,18 @@ function bindInternships() {
   const form = $("#search");
   if (!form) return;
   const hint = () => {
-    $("#intern-hint").textContent = form.elements.inquire.checked ?
-      "只尝试在 BOSS 直聘、猎聘、拉勾发起聊天。其他平台可复制问句。想询问普通岗位，请选「不限」。" :
-      "按常规流程投递。招聘网站可能会直接使用站内简历。";
+    $("#intern-hint").textContent = asksInternship(draft.action) ?
+      "仅对新岗位生效，支持 BOSS 直聘、猎聘、拉勾。" + (draft.action==="inquire_apply"?combinedHint:"只发送问句，不投简历。其他平台可复制问句。") :
+      "搜索只采集岗位，核对并确认后才会投递。";
   };
   form.onchange = e => {
     if(e.target.name==="kind"){
       draft.kind=e.target.value;
-      if (draft.kind.endsWith("实习")) form.elements.inquire.checked=true;
+      if (draft.kind.endsWith("实习") && !asksInternship(draft.action)) form.elements.contact.value="inquire";
       $("#keywords").placeholder=draft.keywords.length?"继续添加":draft.kind.endsWith("实习")?"留空搜索此类实习":"选择或输入岗位";
     }
-    if(["kind","inquire"].includes(e.target.name)){
-      draft.action=form.elements.inquire.checked?"inquire":"apply";
+    if(["kind","contact"].includes(e.target.name)){
+      draft.action=form.elements.contact.value;
       hint();
       updateScope();
     }
@@ -56,19 +61,19 @@ function editAvailability() {
 function internshipFilters() {
   return `<select id="intern-filter" aria-label="筛选实习岗位和回复">
     <option value="">全部类型与回复</option>
-    ${options(["全部实习","只问实习","时间冲突","提及转正",...S.replies.slice(1)],internFilter)}
+    ${options(["全部实习","只问实习","问实习并投简历","时间冲突","提及转正",...S.replies.slice(1)],internFilter)}
     </select>`;
 }
 function matchesIntern(j) {
   if(!internFilter)return true;
   if(internFilter==="全部实习")return j.kind.endsWith("实习")&&j.kind!=="不招实习";
-  if(internFilter==="只问实习")return j.action==="inquire";
+  if(internFilter==="只问实习"||internFilter==="问实习并投简历")return contactModes[j.action]===internFilter;
   if(internFilter==="时间冲突")return j.clues.some(x=>x.includes("超过可用时间"));
   if(internFilter==="提及转正")return j.clues.includes("提及转正");
   return j.reply===internFilter;
 }
 function internInfo(j) {
-  const info=[j.kind!=="未注明"&&j.kind,j.action==="inquire"&&"只问实习",
+  const info=[j.kind!=="未注明"&&j.kind,asksInternship(j.action)&&contactModes[j.action],
     j.reply!=="未询问"&&"实习回复 · "+j.reply,...j.clues].filter(Boolean);
   return info.length?`<small class="intern-info">${html(info.join(" · "))}</small>`:"";
 }
@@ -76,11 +81,11 @@ function isChatSite(j) {
   return S.chat_sites.includes(j.site)&&!!j.url;
 }
 function contactEditor(j,ask) {
-  const asking = j.action==="inquire" || (ask&&!j.attempted);
+  const mode = ask && !j.attempted && !asksInternship(j.action) ? "inquire" : j.action;
   const disabled=j.attempted?"disabled":"";
   return `<div class="full inquiry">
     <div class="bar">
-      <label>沟通方式 <select name="action" ${disabled}><option value="apply">常规投递</option><option value="inquire" ${asking?"selected":""}>只问是否招实习生</option></select></label>
+      <label>沟通方式 <select name="action" ${disabled}>${Object.entries(contactModes).map(([key,label])=>`<option value="${key}" ${mode===key?"selected":""}>${label}</option>`).join("")}</select></label>
       <label>实习回复 <select name="reply">${options(S.replies,j.reply)}</select></label>
     </div>
     <div id="apply-text">${area("greeting","沟通时使用的招呼语",j.normal,3)}</div>
@@ -88,15 +93,17 @@ function contactEditor(j,ask) {
       ${area("inquiry_text","实习询问内容",j.question,3)}
       <div class="row">${btn("copy-inquiry","复制问句","link")}
         ${j.attempted?"":btn("reset-inquiry","按偏好重新生成","link")}</div>
-      <small>${j.kind==="不招实习"?"岗位说明明确不招实习，不会自动发送。":isChatSite(j)?
-        "只进入聊天，找不到明确的聊天入口就跳过。请在原站核实后更新实习回复。":
-        "此岗位没有接入聊天。可复制问句，前往原站手动询问，不会自动投递。"}</small>
+      <small id="inquiry-hint"></small>
     </div></div>`;
 }
 function bindContact(j) {
   const form=$("#edit"), controls=form.elements;
   const draw=()=>{
-    const asking=controls.action.value==="inquire";
+    const asking=asksInternship(controls.action.value), combined=controls.action.value==="inquire_apply";
+    $("#inquiry-hint").textContent=j.kind==="不招实习"?"岗位说明明确不招实习，不会自动发送。":!isChatSite(j)?
+      "此岗位没有接入聊天。可复制问句前往原站手动询问，不会自动投递。":
+      combined?combinedHint:"只发问句，不投简历。找不到明确的聊天入口就跳过。";
+    $("#review-inquiry").textContent=combined?"核对问句与简历":"核对实习问句";
     $("#apply-text").hidden=asking;
     $("#inquiry-text").hidden=!asking;
     controls.inquiry_text.required=asking;
@@ -119,6 +126,7 @@ function bindContact(j) {
   draw();
 }
 function deliveryWording(j){
+  if(j.action==="inquire_apply")return "问实习并投简历\n① "+j.greeting+"\n② "+(j.site==="boss"?"在同一聊天中尝试发送站内简历":"在该岗位尝试投递站内默认简历");
   if(j.action==="inquire")return "仅询问实习 · 不投简历\n"+j.greeting;
   if(j.site==="generic")return "将尝试填表提交。"+[S.profile.name,S.profile.email,S.profile.phone].join(" ");
   if(["boss","liepin","lagou"].includes(j.site))return "发起沟通或按站点流程投递。招呼语："+j.greeting;

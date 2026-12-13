@@ -33,6 +33,7 @@ from findjobs.config import Filters
 from findjobs.filters import rule_filter_reason
 from findjobs.parsing import parse_salary
 from findjobs.platforms import REGISTRY
+from combined import submit_resume
 from playwright.async_api import async_playwright
 
 DATA = Path(os.getenv("WORKFLOW_DATA", ROOT / ".local/data"))
@@ -207,7 +208,7 @@ def view(j):
     prefs = intern.Availability(**state.get("availability", {}))
     kind = intern.classify(j["title"], j["description"])
     daily = intern.daily_range(j["salary"])
-    inquiry = j.get("action") == "inquire"
+    inquiry = j.get("action") in intern.INQUIRIES
     use_daily = inquiry or daily or intern.matches("实习", kind)
     rule = Filters(cities=keywords(p.city), exclude_keywords=keywords(p.exclude),
                    exclude_companies=keywords(p.blacklist), salary_min=None if use_daily else p.minimum or None,
@@ -350,7 +351,7 @@ async def export():
     for j in state["jobs"].values():
         row = [SITES[j["site"]][0], j["title"], j["company"], j["city"], j["salary"], j["stage"],
                j["url"].split("?")[0].split("#")[0], j["notes"], j["description"], j["interview"],
-               intern.classify(j["title"], j["description"]), "只问实习" if j.get("action") == "inquire" else "常规投递",
+               intern.classify(j["title"], j["description"]), intern.INQUIRIES.get(j.get("action"), "常规投递"),
                j.get("reply", "未询问")]
         writer.writerow(["'" + s if s.lstrip().startswith(("=", "-", "+", "@")) else s for s in row])
     return Response(buf.getvalue().encode("utf-8-sig"), media_type="text/csv")
@@ -496,7 +497,7 @@ async def collect(ctx, query):
 
 def can_send(j):
     site = j["site"]
-    if j.get("action") == "inquire" and (site not in intern.CHAT_SITES or
+    if j.get("action") in intern.INQUIRIES and (site not in intern.CHAT_SITES or
             j.get("reply", "未询问") != "未询问" or j.get("kind") == "不招实习"):
         return False
     if (site not in REGISTRY or not j["url"] or platform(j["url"]) != site or
@@ -522,12 +523,13 @@ async def deliver(ctx, approvals, attachment=None):
         if info["approval"] != code or not can_send(info):
             finish(batch, "stopped", "确认信息有变化，已停止")
             return
-        asking = info["action"] == "inquire"
+        asking = info["action"] in intern.INQUIRIES
+        combined = info["action"] == "inquire_apply"
         upload = attachment if j["site"] == "generic" and not asking else None
         person = Resume() if asking else candidate.model_copy(update={"resume_file": upload})
         engine = REGISTRY[Platform(j["site"])](person, dry_run=False, allow_resume_upload=bool(upload))
         page = await ctx.new_page()
-        label = " · ".join(filter(None, ("询问实习" if asking else "", SITES[j["site"]][0], j["company"], j["title"])))
+        label = " · ".join(filter(None, (intern.INQUIRIES.get(info["action"]), SITES[j["site"]][0], j["company"], j["title"])))
         item["status"] = "login"
         report(batch, label + " · 等待登录或验证")
         if not await engine.ensure_login(page):
@@ -539,7 +541,10 @@ async def deliver(ctx, approvals, attachment=None):
         if asking:
             j.update(inquiry_text=info["greeting"], reply="待核实")
         item["status"] = "sending"
-        report(batch, label + " · 正在执行")
+        if combined:
+            item["step"] = "1/2 正在询问实习"
+            j["result"] = item["result"] = "问句待核实 · 未执行简历投递"
+        report(batch, label + " · " + item.get("step", "正在执行"))
         if asking:
             result = await engine.apply(page, as_job(j), info["greeting"], chat_only=True)
         else:
@@ -547,7 +552,19 @@ async def deliver(ctx, approvals, attachment=None):
         j["result"] = result.message[:240]
         if asking and result.outcome.value == "submitted":
             j["result"] = "已尝试发送实习询问，请核对原站聊天记录"
-        item.update(status=result.outcome.value, result=j["result"])
+        status = result.outcome.value
+        if combined:
+            if status == "submitted":
+                item["step"] = "2/2 正在投递站内简历"
+                j["result"] = item["result"] = "已尝试询问 · 简历投递待核实"
+                report(batch, label + " · " + item["step"])
+                result = await submit_resume(page, as_job(j), info["greeting"])
+                status = "submitted" if result.confirmed else "partial"
+                j["result"] = "已尝试询问 · " + result.message
+            else:
+                j["result"] = "询问未完成 · 未执行简历投递 · " + j["result"]
+            item.pop("step", None)
+        item.update(status=status, result=j["result"])
         report(batch, label + " · " + j["result"])
         await page.close()
         if result.outcome.value not in ("submitted", "already") and not (asking and result.outcome.value == "skipped"):
@@ -555,7 +572,8 @@ async def deliver(ctx, approvals, attachment=None):
             return
         if index + 1 < len(approvals):
             await asyncio.sleep(4)
-    finish(batch, "completed", "本批执行完毕，请到原站核实沟通或投递结果")
+    partial = any(item["status"] == "partial" for item in batch["items"])
+    finish(batch, "partial" if partial else "completed", "本批执行完毕，请到原站核实沟通或投递结果")
 
 
 async def deliver_batch(ctx, approvals, pdf):

@@ -1,6 +1,7 @@
 # 第三方来源与许可
 
 FindJobs 的 base、boss、liepin、lagou 平台模块另作了实习询问适配，只问实习时校验聊天入口并禁用投递回退。
+「问实习并投简历」复用上述聊天适配，随后由本项目的 combined.py 独立检查并操作站内简历入口。
 
 - [StartripAI/findjobs](https://github.com/StartripAI/findjobs/tree/9e3612af2f94ce5261638a950cb50a5105ef5bd3) 的 Python 包、测试及项目说明保留在 vendor/findjobs。Copyright 2026 The findjobs Authors。附 [Apache 2.0 许可](vendor/findjobs/LICENSE) 及 [NOTICE](vendor/findjobs/NOTICE)。通用表单增加了跳转域名和附件检查。三个测试文件适配 Windows 路径分隔符。
 - Based on BossClaw — https://github.com/YanQuan-dozzy/Boss-Claw 。作者 YanQuan-dozzy。[Apache 2.0](https://github.com/YanQuan-dozzy/Boss-Claw/blob/main/LICENSE)。可选便携版 v2.6.4 单独下载。

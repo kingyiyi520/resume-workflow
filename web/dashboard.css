@@ -188,6 +188,7 @@ th:first-child {text-align:left}
 @media(max-width:760px) {
   .kind-options {display:grid;grid-template-columns:repeat(3,1fr);width:100%;text-align:center;order:3}
   .kind-options span {padding:8px 3px}
+  .contact-options {grid-template-columns:1fr 1fr 1.6fr}
   .intern-config .row {gap:3px 6px}
   .inquiry label,.inquiry select {width:100%}
   .inquiry select {margin:3px 0 0}

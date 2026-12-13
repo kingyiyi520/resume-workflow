@@ -101,3 +101,48 @@ async def test_ask_batch_sends_only_chat_without_resume(client,monkeypatch):
     assert "实习生" in engine.apply.call_args.args[2]
     assert j["reply"] == "待核实" and j["stage"] == "待核实"
     assert not server.can_send(server.view(j))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chat,confirmed,expected", [
+    (ApplyOutcome.SUBMITTED, True, "submitted"),
+    (ApplyOutcome.SUBMITTED, False, "partial"),
+    (ApplyOutcome.SKIPPED, False, "skipped"),
+    (ApplyOutcome.ALREADY_APPLIED, False, "already"),
+    (ApplyOutcome.FAILED, False, "failed"),
+])
+async def test_combined_delivery(client, monkeypatch, chat, confirmed, expected):
+    server.insert(dict(title="设计实习生", company="示例", description="", salary="", city="",
+                       url="https://www.zhipin.com/job_detail/a", stage="待确认", action="inquire"))
+    j = next(iter(server.state["jobs"].values()))
+    old = server.view(j)["approval"]
+    assert client.post("/api/jobs/"+j["id"],json={"stage":"待确认","action":"inquire_apply"}).is_success
+    assert client.post("/api/send", json={"confirm":True,"approvals":{j["id"]:old}}).status_code == 409
+    info = server.view(j)
+    assert not server.can_send(dict(info,site="generic",url="https://example.org/job"))
+    assert not server.can_send(dict(info,reply="暂不招收"))
+    assert "问实习并投简历" in client.get("/api/export").text
+    engine = AsyncMock()
+    engine.ensure_login.return_value = True
+    engine.apply.return_value = ApplyResult(outcome=chat)
+    monkeypatch.setitem(server.REGISTRY, Platform.BOSS, MagicMock(return_value=engine))
+    async def resume(page, job, question):
+        assert engine.apply.await_count == 1
+        assert j["attempted"] and j["stage"] == "待核实"
+        assert question == info["question"] and job.url == j["url"]
+        assert "2/2" in server.state["batches"]["delivery"]["items"][0]["step"]
+        return ApplyResult(outcome=ApplyOutcome.SUBMITTED if confirmed else ApplyOutcome.SKIPPED,
+                           confirmed=confirmed, message="简历已发送" if confirmed else "简历待对方同意")
+    sender = AsyncMock(side_effect=resume)
+    monkeypatch.setattr(server, "submit_resume", sender)
+    await server.deliver(AsyncMock(), {j["id"]:info["approval"]})
+    assert engine.apply.call_args.kwargs == {"chat_only":True}
+    assert sender.await_count == int(chat == ApplyOutcome.SUBMITTED)
+    batch = server.state["batches"]["delivery"]
+    assert batch["items"][0]["status"] == expected
+    assert batch["items"][0]["result"] == j["result"]
+    if expected=="partial":
+        assert batch["status"]=="partial" and "待对方同意" in j["result"]
+    if chat != ApplyOutcome.SUBMITTED:
+        assert "未执行简历投递" in j["result"]
+    assert not server.can_send(server.view(j))

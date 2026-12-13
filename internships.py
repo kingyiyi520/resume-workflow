@@ -8,7 +8,8 @@ from pydantic import BaseModel, Field
 CHAT_SITES = {"boss", "liepin", "lagou"}
 JOB_TYPES = ("不限", "实习", "日常实习", "暑期实习", "寒假实习", "全职")
 REPLIES = ("未询问", "待核实", "等待回复", "可以实习", "暂不招收", "稍后联系")
-Action = Literal["apply", "inquire"]
+Action = Literal["apply", "inquire", "inquire_apply"]
+INQUIRIES = {"inquire": "只问实习", "inquire_apply": "问实习并投简历"}
 NO_INTERNS = re.compile(r"(?:不(?:接受|招收?|考虑|提供|支持|要)|谢绝|非|拒绝)(?:在校生|学生|短期|任何)?实习|实习生?勿扰|仅招全职")
 INTERN = re.compile(r"实习|(?<![a-z])intern(?:ship)?s?(?![a-z])", re.I)
 SEASONS = {"暑期实习": r"暑期|暑假|夏季|summer", "寒假实习": r"寒假|寒期|冬季|winter", "日常实习": r"日常|长期实习"}

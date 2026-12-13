@@ -7,7 +7,7 @@ import tempfile
 import zipfile
 from pathlib import Path
 from urllib.parse import urlsplit
-from internships import REPLIES
+from internships import INQUIRIES, REPLIES
 
 SITES = {
     "boss": ("BOSS 直聘", "zhipin.com"),
@@ -117,7 +117,7 @@ def normalize(row):
         status = "待核实" if pick("投递时间") or status not in ("", "0", "未投递", "待处理") else "待筛选"
     reply = pick("实习回复")
     return dict(title=pick("岗位名称", "标题", "job_name", "job_title", "title"),
-                action="inquire" if pick("沟通方式") == "只问实习" else "apply",
+                action=next((k for k, label in INQUIRIES.items() if pick("沟通方式") == label), "apply"),
                 reply=reply if reply in REPLIES else "未询问", interview=pick("面试时间"),
                 company=pick("公司", "company_name", "comp_name", "company"),
                 city=pick("城市", "Base地", "location", "job_area"),

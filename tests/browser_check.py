@@ -30,7 +30,7 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
         page.get_by_text("保存实习偏好", exact=True).click()
         page.get_by_text("每周 4 天", exact=False).first.wait_for()
         page.locator('[name=kind][value="实习"]').check()
-        assert page.locator('[name="inquire"]').is_checked()
+        assert page.locator('[name=contact][value=inquire]').is_checked()
         page.locator("#keywords").click()
         page.locator('#keywords-menu [value="产品经理"]').check()
         page.locator('#keywords-menu [value="产品运营"]').check()
@@ -57,6 +57,11 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
         assert requests == [{"sites": ["boss", "liepin"], "keywords": ["产品经理", "产品运营", "运营"],
                              "cities": ["上海", "杭州"], "limit": 10,
                              "kind": "实习", "action": "inquire"}], requests
+        page.locator('[name=contact][value=inquire_apply]').check()
+        page.locator('[name=kind][value="暑期实习"]').check()
+        page.get_by_text("搜索岗位", exact=True).click()
+        page.wait_for_timeout(350)
+        assert requests[-1]["action"] == "inquire_apply" and requests[-1]["kind"] == "暑期实习"
         page.get_by_text("投递分析", exact=True).click()
         page.get_by_text("各平台投递情况", exact=True).wait_for()
         page.get_by_text("平台配置", exact=True).click()
@@ -77,6 +82,14 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
         page.get_by_text("确认发送实习问句", exact=True).wait_for()
         page.locator("#modal").screenshot(path=".local/intern-preview.png")
         page.get_by_text("关闭", exact=True).click()
+        page.get_by_text("问实习", exact=True).click()
+        page.select_option("#edit [name=action]", "inquire_apply")
+        page.get_by_text("核对问句与简历", exact=True).click()
+        page.get_by_text("确认询问并投简历", exact=True).wait_for()
+        assert "站内简历" in page.locator("#modal pre").inner_text()
+        assert text in page.locator("#modal pre").inner_text()
+        page.locator("#modal").screenshot(path=".local/combined-preview.png")
+        page.get_by_text("关闭", exact=True).click()
         page.get_by_text("查看", exact=True).click()
         page.select_option("#edit [name=action]", "apply")
         page.select_option("[name=stage]", label="待确认")
@@ -92,14 +105,15 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
           picked.clear();
           S.busy=true;
           S.batches.delivery={status:'running',started:'2026-12-13T10:00:00',items:[
-            {id:j.id,site:'boss',status:'submitted',result:'已发送打招呼'},
-            {id:'second',site:'boss',status:'sending'},{id:'third',site:'boss',status:'queued'}]};
+            {id:j.id,site:'boss',action:'inquire_apply',status:'partial',result:'已尝试询问 · 简历待对方同意'},
+            {id:'second',site:'boss',status:'sending',step:'2/2 正在投递站内简历'},{id:'third',site:'boss',status:'queued'}]};
           updateActivity();list();
           S.busy=false;
         }""")
         assert page.locator('progress[aria-label="投递进度"]').get_attribute("value") == "1"
         page.locator("#details-delivery summary").click()
-        page.get_by_text("已发送打招呼", exact=True).wait_for()
+        page.get_by_text("已尝试询问 · 简历待对方同意", exact=True).wait_for()
+        page.get_by_text("2/2 正在投递站内简历", exact=False).first.wait_for()
         assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
         page.set_viewport_size({"width": 1440, "height": 960})
         page.evaluate("window.scrollTo(0,0)")
