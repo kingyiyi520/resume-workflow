@@ -92,6 +92,15 @@ class Conversation(BaseModel):
     raw: dict[str, Any] = Field(default_factory=dict)
 
 
+# Modified by resume-workflow: restrict inquiry-only operations to explicit chat controls.
+async def confirmed_chat_button(button: Any) -> bool:
+    if not await button.count() or not await button.is_visible():
+        return False
+    return "".join((await button.inner_text()).split()) in {
+        "立即沟通", "直接沟通", "在线沟通", "聊一聊", "立即聊", "立即联系"
+    }
+
+
 class Platform(abc.ABC):
     """Base class for all platform adapters.
 

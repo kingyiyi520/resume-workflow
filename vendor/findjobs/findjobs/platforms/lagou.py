@@ -317,7 +317,8 @@ class LagouPlatform(Platform):
         return job
 
     # ---------------------------------------------------------------- apply
-    async def apply(self, page: Any, job: Job, greeting: str) -> ApplyResult:
+    # Modified by resume-workflow: never submit a resume for a chat-only inquiry.
+    async def apply(self, page: Any, job: Job, greeting: str, *, chat_only: bool = False) -> ApplyResult:
         if not job.url:
             return ApplyResult(outcome=ApplyOutcome.FAILED, message="缺少岗位链接")
         try:
@@ -341,6 +342,10 @@ class LagouPlatform(Platform):
             chat_btn = page.locator(SEL_CHAT_BTN).first
             has_apply = await apply_btn.count()
             has_chat = await chat_btn.count()
+            if chat_only:
+                from .base import confirmed_chat_button
+                if not has_chat or not await confirmed_chat_button(chat_btn):
+                    return ApplyResult(outcome=ApplyOutcome.SKIPPED, message="没有明确的沟通入口，未投递")
             if not has_apply and not has_chat:
                 return ApplyResult(
                     outcome=ApplyOutcome.SKIPPED,
@@ -348,7 +353,7 @@ class LagouPlatform(Platform):
                 )
 
             # 优先「投递简历」，没有再退化到「立即沟通」。
-            use_chat = not has_apply
+            use_chat = chat_only or not has_apply
             btn = chat_btn if use_chat else apply_btn
             action = "立即沟通" if use_chat else "投递简历"
 

@@ -23,6 +23,14 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
             except Exception:
                 time.sleep(.3)
         page.locator("#search").wait_for()
+        page.locator('[data-do="availability"]').click()
+        page.fill('[name="days"]', "4")
+        page.fill('[name="months"]', "6")
+        page.locator('[name="conversion"]').check()
+        page.get_by_text("保存实习偏好", exact=True).click()
+        page.get_by_text("每周 4 天", exact=False).first.wait_for()
+        page.locator('[name=kind][value="实习"]').check()
+        assert page.locator('[name="inquire"]').is_checked()
         page.locator("#keywords").click()
         page.locator('#keywords-menu [value="产品经理"]').check()
         page.locator('#keywords-menu [value="产品运营"]').check()
@@ -47,7 +55,8 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
         page.get_by_text("搜索岗位", exact=True).click()
         page.wait_for_timeout(350)
         assert requests == [{"sites": ["boss", "liepin"], "keywords": ["产品经理", "产品运营", "运营"],
-                             "cities": ["上海", "杭州"], "limit": 10}], requests
+                             "cities": ["上海", "杭州"], "limit": 10,
+                             "kind": "实习", "action": "inquire"}], requests
         page.get_by_text("投递分析", exact=True).click()
         page.get_by_text("各平台投递情况", exact=True).wait_for()
         page.get_by_text("平台配置", exact=True).click()
@@ -60,7 +69,16 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
         page.fill('[name=title]', "后端开发")
         page.fill('[name=url]', "https://www.zhipin.com/job_detail/sample.html")
         page.get_by_text("保存岗位").click()
+        page.get_by_text("问实习", exact=True).click()
+        assert page.locator('#edit [name=action]').input_value()=="inquire"
+        text=page.locator('[name=inquiry_text]').input_value()
+        assert "也招实习生吗" in text and "每周可到岗4天" in text and "转正" in text
+        page.locator("#review-inquiry").click()
+        page.get_by_text("确认发送实习问句", exact=True).wait_for()
+        page.locator("#modal").screenshot(path=".local/intern-preview.png")
+        page.get_by_text("关闭", exact=True).click()
         page.get_by_text("查看", exact=True).click()
+        page.select_option("#edit [name=action]", "apply")
         page.select_option("[name=stage]", label="待确认")
         page.get_by_text("保存进度").click()
         page.locator("[data-pick]").check()

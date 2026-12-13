@@ -7,6 +7,7 @@ import io
 import json
 import math
 import batches
+import internships as intern
 import os
 import random
 import subprocess
@@ -83,6 +84,9 @@ class Edit(BaseModel):
     greeting: str = Field("", max_length=1000)
     description: str = ""
     interview: str = ""
+    action: intern.Action | None = None
+    inquiry_text: str | None = Field(None, max_length=1000)
+    reply: str | None = None
 
 
 class Search(BaseModel):
@@ -90,6 +94,15 @@ class Search(BaseModel):
     keywords: list[str] = Field(validation_alias=AliasChoices("keywords", "keyword"), min_length=1, max_length=30)
     cities: list[str] = Field(default_factory=list, validation_alias=AliasChoices("cities", "city"), max_length=30)
     limit: int = Field(10, ge=1, le=50)
+    kind: str = "不限"
+    action: intern.Action = "apply"
+
+    @field_validator("kind")
+    @classmethod
+    def validate_kind(cls, value):
+        if value not in intern.JOB_TYPES:
+            raise ValueError("未知岗位类型")
+        return value
 
     @field_validator("keywords", "cities", mode="before")
     @classmethod
@@ -191,26 +204,49 @@ def as_job(j):
 
 def view(j):
     p = profile()
+    prefs = intern.Availability(**state.get("availability", {}))
+    kind = intern.classify(j["title"], j["description"])
+    daily = intern.daily_range(j["salary"])
+    inquiry = j.get("action") == "inquire"
+    use_daily = inquiry or daily or intern.matches("实习", kind)
     rule = Filters(cities=keywords(p.city), exclude_keywords=keywords(p.exclude),
-                   exclude_companies=keywords(p.blacklist), salary_min=p.minimum or None,
+                   exclude_companies=keywords(p.blacklist), salary_min=None if use_daily else p.minimum or None,
                    exclude_outsourcing=p.outsourcing, hr_active_within=[])
     reason = rule_filter_reason(as_job(j), rule)
+    if not reason and daily and daily[1] < (prefs.minimum_day or 0):
+        reason = "低于实习日薪下限"
+    if not reason and inquiry and kind == "不招实习":
+        reason = "岗位说明不招实习"
     skills = keywords(p.skills)
     hits = [x for x in skills if x.lower() in (j["title"] + " " + j["description"]).lower()]
     score = round(100 * len(hits) / len(skills)) if skills and j["description"] else None
-    greeting = j.get("greeting") or p.greeting.replace("{岗位}", j["title"]).replace("{公司}", j["company"])
-    return dict(j, reason=reason, hits=hits, score=score, greeting=greeting,
-                approval=digest([j, p.model_dump(), greeting]))
+    normal = j.get("greeting") or p.greeting.replace("{岗位}", j["title"]).replace("{公司}", j["company"])
+    template = intern.question(j["title"], prefs)
+    question = j.get("inquiry_text") or template
+    greeting = question if inquiry else normal
+    return dict(j, reason=reason, hits=hits, score=score, greeting=greeting, normal=normal,
+                kind=kind, action=j.get("action", "apply"), question=question, template=template,
+                clues=intern.clues(j["description"], prefs), reply=j.get("reply", "未询问"),
+                approval=digest([j, p.model_dump(), greeting, state.get("availability")]))
 
 
 @app.get("/api/state")
 async def snapshot():
     return dict(profile=profile(), jobs=[view(j) for j in reversed(state["jobs"].values())],
+                availability=intern.Availability(**state.get("availability", {})),
+                kinds=intern.JOB_TYPES, replies=intern.REPLIES, chat_sites=sorted(intern.CHAT_SITES),
                 events=state["events"][:100], practice=state["practice"][:20],
                 sites={k: v[0] for k, v in SITES.items()}, stages=STAGES,
                 busy=busy(), batches=state.get("batches", {}), bank=BANK.exists(),
                 tools={k: v.is_file() and v.stat().st_size > 0 for k, v in TOOLS.items()},
                 ai=bool(os.environ.get("WORKFLOW_MODEL") and os.environ.get("WORKFLOW_API_KEY")))
+
+
+@app.post("/api/availability")
+async def availability(data: intern.Availability):
+    check_idle()
+    state["availability"] = data.model_dump(mode="json")
+    save("已保存实习时间和偏好")
 
 
 @app.post("/api/launch/{tool}")
@@ -298,7 +334,11 @@ async def edit(key: str, data: Edit):
     j = entry(key)
     if data.stage not in STAGES:
         raise HTTPException(400, "未知阶段")
-    j.update(data.model_dump())
+    if data.reply is not None and data.reply not in intern.REPLIES:
+        raise HTTPException(400, "未知实习回复状态")
+    if j.get("attempted") and data.action and data.action != j.get("action", "apply"):
+        raise HTTPException(409, "已执行的操作不能更改")
+    j.update(data.model_dump(exclude_none=True))
     save(f'{j["title"]} · {data.stage}')
 
 
@@ -306,10 +346,12 @@ async def edit(key: str, data: Edit):
 async def export():
     buf = io.StringIO()
     writer = csv.writer(buf)
-    writer.writerow(["平台", "岗位名称", "公司", "城市", "薪资", "状态", "岗位链接", "备注", "岗位描述", "面试时间"])
+    writer.writerow(["平台", "岗位名称", "公司", "城市", "薪资", "状态", "岗位链接", "备注", "岗位描述", "面试时间", "岗位类型", "沟通方式", "实习回复"])
     for j in state["jobs"].values():
         row = [SITES[j["site"]][0], j["title"], j["company"], j["city"], j["salary"], j["stage"],
-               j["url"].split("?")[0].split("#")[0], j["notes"], j["description"], j["interview"]]
+               j["url"].split("?")[0].split("#")[0], j["notes"], j["description"], j["interview"],
+               intern.classify(j["title"], j["description"]), "只问实习" if j.get("action") == "inquire" else "常规投递",
+               j.get("reply", "未询问")]
         writer.writerow(["'" + s if s.lstrip().startswith(("=", "-", "+", "@")) else s for s in row])
     return Response(buf.getvalue().encode("utf-8-sig"), media_type="text/csv")
 
@@ -424,7 +466,9 @@ async def collect(ctx, query):
                                 job = await engine.fetch_detail(detail, job)
                             finally:
                                 await detail.close()
-                        if insert(dict(site=site, external_id=job.external_id, title=job.title,
+                        if not intern.matches(query.kind, intern.classify(job.title, job.description)):
+                            continue
+                        if insert(dict(site=site, external_id=job.external_id, title=job.title, action=query.action,
                                 url=job.url, company=job.company, salary=job.salary.raw or "",
                                 city=job.location or "", description=job.description)):
                             item["added"] += 1
@@ -452,6 +496,9 @@ async def collect(ctx, query):
 
 def can_send(j):
     site = j["site"]
+    if j.get("action") == "inquire" and (site not in intern.CHAT_SITES or
+            j.get("reply", "未询问") != "未询问" or j.get("kind") == "不招实习"):
+        return False
     if (site not in REGISTRY or not j["url"] or platform(j["url"]) != site or
             j["stage"] != "待确认" or j["reason"] or j.get("attempted") or not j["greeting"].strip()):
         return False
@@ -475,11 +522,12 @@ async def deliver(ctx, approvals, attachment=None):
         if info["approval"] != code or not can_send(info):
             finish(batch, "stopped", "确认信息有变化，已停止")
             return
-        upload = attachment if j["site"] == "generic" else None
-        person = candidate.model_copy(update={"resume_file": upload})
+        asking = info["action"] == "inquire"
+        upload = attachment if j["site"] == "generic" and not asking else None
+        person = Resume() if asking else candidate.model_copy(update={"resume_file": upload})
         engine = REGISTRY[Platform(j["site"])](person, dry_run=False, allow_resume_upload=bool(upload))
         page = await ctx.new_page()
-        label = " · ".join(filter(None, (SITES[j["site"]][0], j["company"], j["title"])))
+        label = " · ".join(filter(None, ("询问实习" if asking else "", SITES[j["site"]][0], j["company"], j["title"])))
         item["status"] = "login"
         report(batch, label + " · 等待登录或验证")
         if not await engine.ensure_login(page):
@@ -488,14 +536,21 @@ async def deliver(ctx, approvals, attachment=None):
             return
         # Reserve durably before the first external action, including on interruption.
         j.update(attempted=True, stage="待核实")
+        if asking:
+            j.update(inquiry_text=info["greeting"], reply="待核实")
         item["status"] = "sending"
         report(batch, label + " · 正在执行")
-        result = await engine.apply(page, as_job(j), info["greeting"])
+        if asking:
+            result = await engine.apply(page, as_job(j), info["greeting"], chat_only=True)
+        else:
+            result = await engine.apply(page, as_job(j), info["greeting"])
         j["result"] = result.message[:240]
+        if asking and result.outcome.value == "submitted":
+            j["result"] = "已尝试发送实习询问，请核对原站聊天记录"
         item.update(status=result.outcome.value, result=j["result"])
         report(batch, label + " · " + j["result"])
         await page.close()
-        if result.outcome.value not in ("submitted", "already"):
+        if result.outcome.value not in ("submitted", "already") and not (asking and result.outcome.value == "skipped"):
             finish(batch, "stopped", label + " · " + (j["result"] or "执行异常，已停止"))
             return
         if index + 1 < len(approvals):

@@ -294,7 +294,8 @@ class BossPlatform(Platform):
         return job
 
     # ---------------------------------------------------------------- apply
-    async def apply(self, page: Any, job: Job, greeting: str) -> ApplyResult:
+    # Modified by resume-workflow: require a verified chat entry for internship inquiries.
+    async def apply(self, page: Any, job: Job, greeting: str, *, chat_only: bool = False) -> ApplyResult:
         if not job.url:
             return ApplyResult(outcome=ApplyOutcome.FAILED, message="缺少岗位链接")
         try:
@@ -308,6 +309,10 @@ class BossPlatform(Platform):
             btn_text = (await chat_btn.inner_text() or "").strip()
             if "继续沟通" in btn_text:
                 return ApplyResult(outcome=ApplyOutcome.ALREADY_APPLIED, message="已沟通过该岗位")
+            if chat_only:
+                from .base import confirmed_chat_button
+                if not await confirmed_chat_button(chat_btn):
+                    return ApplyResult(outcome=ApplyOutcome.SKIPPED, message="没有明确的沟通入口，未投递")
 
             if self.dry_run:
                 return ApplyResult(

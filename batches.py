@@ -1,6 +1,7 @@
 """Persistent summaries for the latest search and delivery. No credentials or files."""
 from datetime import datetime
 from itertools import product
+from internships import search_words
 
 
 def now():
@@ -9,11 +10,12 @@ def now():
 
 def search_items(query):
     return [{"site": site, "keyword": word, "city": city, "added": 0, "status": "queued"}
-            for site, word, city in product(dict.fromkeys(query.sites), query.keywords, query.cities or [""])]
+            for site, word, city in product(dict.fromkeys(query.sites), search_words(query.keywords, query.kind), query.cities or [""])]
 
 
 def delivery_items(approvals, jobs):
-    return [{"id": key, "site": jobs[key]["site"], "status": "queued"} for key in approvals]
+    return [{"id": key, "site": jobs[key]["site"], "status": "queued",
+             "action": jobs[key].get("action", "apply")} for key in approvals]
 
 
 def begin(state, kind, items):

@@ -115,9 +115,10 @@ function render() {
    )
    .join(
      "",
-   )}</select><select aria-label="筛选进度" id="stage"><option value="">所有进度</option>${options([...S.stages, "已筛除"], filter)}</select></div>
+   )}</select>${internshipFilters()}<select aria-label="筛选进度" id="stage"><option value="">所有进度</option>${options([...S.stages, "已筛除"], filter)}</select></div>
  <div id="list"></div></section>`;
     setupSearch();
+    $("#intern-filter").onchange=e=>{internFilter=e.target.value;list()};
     $("#word").oninput = (e) => {
       word = e.target.value;
       list();
@@ -183,7 +184,7 @@ function render() {
 function list() {
   let base = S.jobs.filter(
     (j) =>
-      (!site || j.site === site) &&
+      matchesIntern(j) && (!site || j.site === site) &&
       (j.title + " " + j.company).toLowerCase().includes(word.toLowerCase()),
   );
   const included = (j, f) =>
@@ -210,7 +211,7 @@ function list() {
         .map(
           (j) => `<div class="entry">
  <div>${eligible(j) ? `<input type="checkbox" aria-label="选择${html(j.title)}" data-pick="${j.id}" ${picked.has(j.id) ? "checked" : ""}>` : ""}</div>
- <div class="company"><b>${html(j.title)}</b><small>${html(j.company)} ${html(j.reason)}</small></div><span>${S.sites[j.site]}</span><div>${html(j.city)} <small>${html(j.salary)}</small></div><div class="num blue">${j.score == null ? "—" : j.score + "%"}</div><span>${j.stage}</span>${btn("open:" + j.id, "查看")}</div>`,
+ <div class="company"><b>${html(j.title)}</b><small>${html(j.company)} ${html(j.reason)}</small>${internInfo(j)}</div><span>${S.sites[j.site]}</span><div>${html(j.city)} <small>${html(j.salary)}</small></div><div class="num blue">${j.score == null ? "—" : j.score + "%"}</div><span>${j.stage}</span><div class="job-actions">${btn("open:" + j.id, "查看")}${!j.attempted && j.reply==="未询问" && j.kind!=="不招实习" ? btn("ask:"+j.id,"问实习","link"):""}</div></div>`,
         )
         .join("")
     : `<div class="empty"><h2>${S.jobs.length ? "没有符合条件的岗位" : "还没有岗位"}</h2><p>${S.jobs.length ? "换个关键词，或清除筛选条件。" : "搜索、导入或手动添加后，岗位会显示在这里。"}</p>${S.jobs.length ? btn("clear", "清除筛选") : btn("tab:简历与偏好", "完善简历") + btn("add", "手动添加")}</div>`;
@@ -220,9 +221,10 @@ const eligible = (j) =>
   j.url &&
   !j.reason &&
   !j.attempted &&
+  (j.action!=="inquire" || (isChatSite(j) && j.reply==="未询问" && j.kind!=="不招实习")) &&
   !["shixi", "nowcoder"].includes(j.site);
 const byId = (id) => S.jobs.find((j) => j.id === id);
-function detail(j) {
+function detail(j, ask=false) {
   popup(
     j.title,
     `<p>${html([j.company, j.city, j.salary, S.sites[j.site]].filter(Boolean).join(" · "))}</p>
@@ -231,15 +233,39 @@ function detail(j) {
  ${j.attempted ? "<p>此岗位已执行过，不会再次自动发送。" + html(j.result) + "</p>" : ""}
  <form id="edit" data-id="${j.id}" class="grid">
  <label><span>进度</span><select name="stage">${options(S.stages, j.stage)}</select></label>${field("interview", "面试时间", j.interview, "datetime-local")}
- ${area("description", "岗位描述", j.description, 5)}${area("greeting", "沟通时使用的招呼语", j.greeting, 3)}${area("notes", "跟进备注", j.notes, 2)}
- <div class="full"><button class="primary">保存进度</button> <small>存为「待确认」后，在清单中勾选并核对。</small></div></form>
+ ${contactEditor(j,ask)}
+ <div class="full">${internInfo(j)}</div>
+ ${area("description", "岗位描述", j.description, 4)}${area("notes", "跟进备注", j.notes, 2)}
+ <div class="full row"><button>保存进度</button><button class="primary" id="review-inquiry" hidden>核对实习问句</button><small id="contact-tip"></small></div></form>
  <details><summary>AI 匹配、简历定制与回复草稿</summary><p>会发送已保存的简历正文、岗位和填写的消息给配置的模型。</p>
  ${area("message", "招聘方消息（可选）", "", 2)}<div class="row">${btn("ai:match:" + j.id, "匹配分析")}${btn("ai:resume:" + j.id, "定制简历")}${btn("ai:reply:" + j.id, "回复草稿")}</div>
  <pre id="output"></pre>${btn("draft", "导出草稿")}</details>`,
   );
+  bindContact(j);
 }
 
 let approved;
+function reviewJobs(jobs) {
+      if (!jobs.length || jobs.some(j => !j || !eligible(j))) throw Error("该岗位不满足发送条件，请检查筛选原因或沟通记录");
+      if (jobs.length > 20) throw Error("每批最多核对 20 个岗位");
+      const onlyAsk=jobs.every(j=>j.action==="inquire");
+      approved = Object.fromEntries(jobs.map((j) => [j.id, j.approval]));
+      popup(
+        "核对 " + jobs.length + " 个岗位",
+        (onlyAsk?"<p>仅发送以下实习问句，不点击简历投递。若没有聊天入口则跳过。</p>":"<p>确认后将以当前浏览器账号真实发送，请核对每个岗位的操作、链接和站内默认简历。</p>") +
+          jobs
+            .map(
+              (j) =>
+                `<div class="line"><b>${html(j.title)} · ${html(j.company)}</b><p>${S.sites[j.site]} · <a href="${html(j.url)}" target="_blank" rel="noreferrer">${html(j.url)}</a></p><pre>${html(deliveryWording(j))}</pre></div>`,
+            )
+            .join("") +
+          (jobs.some((j) => j.site === "generic")
+            ? '<label class="gap">本批所有企业官网岗位共用附件（选填，PDF ≤ 10 MB）<input type="file" id="pdf" accept=".pdf"></label>'
+            : "") +
+          btn("send", onlyAsk?"确认发送实习问句":"确认并实际发送", "primary"),
+      );
+    }
+
 document.addEventListener("click", async (e) => {
   const action = e.target.closest("[data-do]")?.dataset.do;
   if (!action) return;
@@ -259,6 +285,8 @@ document.addEventListener("click", async (e) => {
       updateScope();
     }
     if (cmd === "close") modal.close();
+    if (cmd === "availability") editAvailability();
+    if (cmd === "ask") detail(byId(arg),true);
     if (cmd === "launch") {
       await api("launch/" + arg, {});
       notify("正在启动 " + arg + "，如有异常请查看本地日志");
@@ -275,7 +303,7 @@ document.addEventListener("click", async (e) => {
       list();
     }
     if (cmd === "clear") {
-      word = site = filter = "";
+      word = site = filter = internFilter = "";
       render();
     }
     if (cmd === "md")
@@ -295,23 +323,7 @@ document.addEventListener("click", async (e) => {
  <div class="full"><button class="primary">保存岗位</button></div></form>`,
       );
     if (cmd === "review") {
-      const jobs = [...picked].map(byId);
-      if (jobs.some((j) => !eligible(j))) throw Error("请重新选择待确认的岗位");
-      approved = Object.fromEntries(jobs.map((j) => [j.id, j.approval]));
-      popup(
-        "核对 " + jobs.length + " 个岗位",
-        "<p>确认后将以当前浏览器账号真实发送，操作可能触发平台限制。请核对每个链接及站内默认简历。</p>" +
-          jobs
-            .map(
-              (j) =>
-                `<div class="line"><b>${html(j.title)} · ${html(j.company)}</b><p>${S.sites[j.site]} · <a href="${html(j.url)}" target="_blank" rel="noreferrer">${html(j.url)}</a></p><pre>${html(j.site === "generic" ? "将尝试填表提交。" + [S.profile.name, S.profile.email, S.profile.phone].join(" ") : ["boss", "liepin", "lagou"].includes(j.site) ? "发起沟通或按站点流程投递。招呼语：" + j.greeting : "提交网站当前默认简历")}</pre></div>`,
-            )
-            .join("") +
-          (jobs.some((j) => j.site === "generic")
-            ? '<label class="gap">本批所有企业官网岗位共用附件（选填，PDF ≤ 10 MB）<input type="file" id="pdf" accept=".pdf"></label>'
-            : "") +
-          btn("send", "确认并实际发送", "primary"),
-      );
+      reviewJobs([...picked].map(byId));
     }
     if (cmd === "send") {
       const attachment = $("#pdf")?.files[0];
@@ -397,6 +409,16 @@ document.addEventListener("submit", async (e) => {
     f = new FormData(form),
     data = Object.fromEntries(f);
   try {
+    if (form.id === "availability") {
+      data.conversion=f.has("conversion");
+      for (const key of ["start","days","months","minimum_day"]) {
+        if(!data[key])data[key]=null;
+      }
+      await api("availability",data);
+      picked.clear();
+      modal.close();
+      notify("实习偏好已保存");
+    }
     if (form.id === "quiz") {
       quiz = await api("question?q=" + encodeURIComponent(data.q));
       $("#question").innerHTML =
@@ -406,9 +428,10 @@ document.addEventListener("submit", async (e) => {
     if (form.id === "search") {
       if (!$$(".multi").every(box => box.finish())) return;
       updateScope();
-      if (!draft.keywords.length) throw Error("请至少选择一个目标岗位");
+      const terms = !draft.keywords.length && draft.kind?.endsWith("实习") ? [draft.kind] : draft.keywords;
+      if (!terms.length) throw Error("请至少选择一个目标岗位");
       if (!draft.sites.length) throw Error("请至少选择一个平台");
-      await api("search", draft);
+      await api("search", {...draft, keywords:terms});
       await refresh();
       $("#activity")?.scrollIntoView({block:"nearest"});
       return;
@@ -423,13 +446,26 @@ document.addEventListener("submit", async (e) => {
     }
     if (form.id === "add") {
       await api("jobs", data);
-      word = site = filter = "";
+      word = site = filter = internFilter = "";
       modal.close();
     }
     if (form.id === "edit") {
+      const review=e.submitter?.id==="review-inquiry";
+      const job=byId(form.dataset.id);
+      if(review){
+        if(data.action!=="inquire"||!data.inquiry_text.trim())throw Error("请填写实习问句");
+        data.stage="待确认";
+      }
+      if(!job.attempted&&data.inquiry_text===job.template)data.inquiry_text="";
+      if(job.attempted)delete data.inquiry_text;
       await api("jobs/" + form.dataset.id, data);
       picked.delete(form.dataset.id);
       modal.close();
+      if(review){
+        await refresh();
+        reviewJobs([byId(form.dataset.id)]);
+        return;
+      }
     }
     await refresh();
   } catch (err) {

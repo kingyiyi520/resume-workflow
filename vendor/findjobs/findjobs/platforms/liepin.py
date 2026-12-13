@@ -317,7 +317,8 @@ class LiepinPlatform(Platform):
         return job
 
     # ---------------------------------------------------------------- apply
-    async def apply(self, page: Any, job: Job, greeting: str) -> ApplyResult:
+    # Modified by resume-workflow: never fall back to submitting a resume in chat-only mode.
+    async def apply(self, page: Any, job: Job, greeting: str, *, chat_only: bool = False) -> ApplyResult:
         if not job.url:
             return ApplyResult(outcome=ApplyOutcome.FAILED, message="缺少岗位链接")
         try:
@@ -330,6 +331,10 @@ class LiepinPlatform(Platform):
             apply_btn = page.locator(SEL_APPLY_BTN).first
             has_chat = bool(await chat_btn.count())
             has_apply = bool(await apply_btn.count())
+            if chat_only:
+                from .base import confirmed_chat_button
+                if not has_chat or not await confirmed_chat_button(chat_btn):
+                    return ApplyResult(outcome=ApplyOutcome.SKIPPED, message="没有明确的沟通入口，未投递")
 
             if not has_chat and not has_apply:
                 return ApplyResult(

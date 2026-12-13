@@ -24,6 +24,7 @@ function dashboardHeader(p) {
     ${analytics ? "" : `<form id="search" class="panel">
       <div class="bar"><h2>${icon("M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM15 15l6 6")}搜索配置</h2>
       <small id="scope"></small></div>
+      ${internshipControls()}
       <div class="search">${picker("keywords","目标岗位","选择或输入岗位")}${picker("cities","工作城市","不限城市")}
       ${field("limit","每站上限",draft.limit,"number",'min="1" max="50" required')}<button type="submit" class="primary">搜索岗位</button></div>
       <div class="row choices"><b>招聘平台</b>${Object.entries(S.sites).slice(0,5).map(([key,name])=>`<label><input type="checkbox" name="sites" value="${key}" ${draft.sites.includes(key)?"checked":""}>${name}</label>`).join("")}
@@ -35,7 +36,7 @@ function dashboardHeader(p) {
 function updateScope() {
   if (!$("#search")) return;
   draft.sites = $$('#search input[name="sites"]:checked').map(el => el.value);
-  const combinations = draft.keywords.length * (draft.cities.length || 1);
+  const combinations = (draft.keywords.length || (draft.kind?.endsWith("实习") ? 1 : 0)) * (draft.cities.length || 1);
   const count = draft.sites.length;
   const limit = Number($("#search [name=limit]").value);
   if (limit >= 1 && limit <= 50) draft.limit = limit;
@@ -123,6 +124,7 @@ document.addEventListener("pointerdown",e=>{
 function setupSearch() {
   if (!$("#search")) return;
   $$(".multi").forEach(setupPicker);
+  bindInternships();
   $("#search").addEventListener("input",updateScope);
   updateScope();
 }
@@ -159,7 +161,7 @@ function activityCard(kind, batch) {
   const opened = $("#details-"+kind)?.open ?? (analytics && sending);
   const details = items.map(item=>{
     const j = sending ? byId(item.id) : null;
-    const name = j ? [j.title,j.company].filter(Boolean).join(" · ") : [item.keyword,item.city||"不限城市"].join(" · ");
+    const name = j ? [item.action==="inquire"&&"只问实习",j.title,j.company].filter(Boolean).join(" · ") : [item.keyword,item.city||"不限城市"].join(" · ");
     const result = j ? (item.result || "") : item.error || (item.status==="done"?("新增 "+item.added+" 个岗位"):"");
     return `<div class="batch-row"><span>${html(S.sites[item.site])}</span><div>${html(name)}<small>${html(result)}</small></div><span>${html(outcomeText[item.status])}</span>${j?btn("open:"+j.id,j.stage,"link"):""}</div>`;
   }).join("");
