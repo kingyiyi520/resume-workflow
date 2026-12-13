@@ -5,6 +5,8 @@ import csv
 import hashlib
 import io
 import json
+import math
+import batches
 import os
 import random
 import subprocess
@@ -19,7 +21,7 @@ from urllib.parse import urlsplit
 from fastapi import FastAPI, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import AliasChoices, BaseModel, Field, field_validator
 
 from integrations import SITES, STAGES, keywords, normalize, platform, resume_text, rows
 
@@ -48,7 +50,6 @@ app.mount("/web", StaticFiles(directory=ROOT / "web"))
 state = json.loads(STATE.read_text("utf-8")) if STATE.exists() else {
     "profile": {}, "jobs": {}, "events": [], "practice": []}
 task = None
-progress = ""
 
 
 class Profile(BaseModel):
@@ -86,9 +87,23 @@ class Edit(BaseModel):
 
 class Search(BaseModel):
     sites: list[str] = Field(min_length=1, max_length=5)
-    keyword: str = Field(min_length=1, max_length=100)
-    city: str = ""
+    keywords: list[str] = Field(validation_alias=AliasChoices("keywords", "keyword"), min_length=1, max_length=30)
+    cities: list[str] = Field(default_factory=list, validation_alias=AliasChoices("cities", "city"), max_length=30)
     limit: int = Field(10, ge=1, le=50)
+
+    @field_validator("keywords", "cities", mode="before")
+    @classmethod
+    def split_values(cls, value, info):
+        if isinstance(value, str):
+            value = [value]
+        if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+            raise ValueError("搜索条件格式错误")
+        values = keywords(",".join(value))
+        if any(len(v) > 100 for v in values):
+            raise ValueError("单个搜索词最多 100 字")
+        if info.field_name == "cities":
+            values = [v for v in values if v not in {"全国", "不限"}]
+        return values
 
 
 class Send(BaseModel):
@@ -193,7 +208,7 @@ async def snapshot():
     return dict(profile=profile(), jobs=[view(j) for j in reversed(state["jobs"].values())],
                 events=state["events"][:100], practice=state["practice"][:20],
                 sites={k: v[0] for k, v in SITES.items()}, stages=STAGES,
-                busy=busy(), progress=progress, bank=BANK.exists(),
+                busy=busy(), batches=state.get("batches", {}), bank=BANK.exists(),
                 tools={k: v.is_file() and v.stat().st_size > 0 for k, v in TOOLS.items()},
                 ai=bool(os.environ.get("WORKFLOW_MODEL") and os.environ.get("WORKFLOW_API_KEY")))
 
@@ -341,13 +356,21 @@ async def ai(key: str, kind: str, payload: dict[str, str]):
 
 
 
-def report(message):
-    global progress
-    progress = message
+if batches.recover(state):
+    save("发现上次中断的任务，已保留进度")
+
+
+def report(batch, message):
+    batch["message"] = message
     save(message)
 
 
-async def browser_work(callback):
+def finish(batch, status, message):
+    batches.finish(batch, status, message)
+    save(message)
+
+
+async def browser_work(callback, batch):
     try:
         async with async_playwright() as pw:
             options = {} if Path(pw.chromium.executable_path).exists() else {"channel": "msedge"}
@@ -358,45 +381,73 @@ async def browser_work(callback):
             finally:
                 await ctx.close()
     except asyncio.CancelledError:
-        report("任务已停止，请核实中断时正在处理的岗位")
+        if batch["status"] == "running":
+            finish(batch, "stopped", "任务已停止，请核实中断时正在处理的岗位")
     except Exception as e:
-        report(f"任务中断 · {type(e).__name__}，请检查浏览器、登录状态和页面")
+        if batch["status"] == "running":
+            finish(batch, "interrupted", f"任务中断 · {type(e).__name__}，请检查浏览器、登录状态和页面")
 
 
 async def collect(ctx, query):
+    batch = state["batches"]["search"]
     for site in dict.fromkeys(query.sites):
         label = SITES[site][0]
+        group = [item for item in batch["items"] if item["site"] == site]
         page = await ctx.new_page()
-        found = 0
+        remaining = query.limit
         engine = REGISTRY[Platform(site)](Resume())
         try:
-            report(label + " · 请在打开的浏览器中完成登录")
+            group[0]["status"] = "login"
+            report(batch, label + " · 请在打开的浏览器中完成登录")
             if not await engine.ensure_login(page):
-                report(label + " · 登录未完成")
+                for item in group:
+                    item["status"] = "no_login"
+                report(batch, label + " · 登录未完成")
                 continue
-            report(label + " · 正在搜索岗位")
-            count = 0
-            async for job in engine.search(page, query.keyword, city=query.city or None, max_pages=2):
-                if not job.url or platform(job.url) != site:
+            for index, item in enumerate(group):
+                if not remaining:
+                    item["status"] = "capped"
                     continue
-                count += 1
-                if not job.description:
-                    detail = await ctx.new_page()
-                    try:
-                        job = await engine.fetch_detail(detail, job)
-                    finally:
-                        await detail.close()
-                found += insert(dict(site=site, external_id=job.external_id, title=job.title,
-                    url=job.url, company=job.company, salary=job.salary.raw or "",
-                    city=job.location or "", description=job.description))
-                save()
-                if count >= query.limit:
-                    break
-            report(f"{label} · 新增 {found} 个岗位" + ("，请检查登录、搜索条件或页面" if not count else ""))
+                word, city = item["keyword"], item["city"]
+                item["status"] = "searching"
+                description = f"{label} · {word} · {city or '不限城市'}"
+                report(batch, "正在搜索 " + description)
+                # Share one site's quota across combinations, rolling unused slots forward.
+                slots = math.ceil(remaining / (len(group) - index))
+                try:
+                    async for job in engine.search(page, word, city=city or None, max_pages=2):
+                        if not job.url or platform(job.url) != site:
+                            continue
+                        if not job.description:
+                            detail = await ctx.new_page()
+                            try:
+                                job = await engine.fetch_detail(detail, job)
+                            finally:
+                                await detail.close()
+                        if insert(dict(site=site, external_id=job.external_id, title=job.title,
+                                url=job.url, company=job.company, salary=job.salary.raw or "",
+                                city=job.location or "", description=job.description)):
+                            item["added"] += 1
+                            remaining -= 1
+                            save()
+                        if item["added"] >= slots:
+                            break
+                    item["status"] = "done"
+                    report(batch, f"{description} · 新增 {item['added']} 个岗位")
+                except Exception as e:
+                    item.update(status="failed", error=type(e).__name__)
+                    report(batch, f"{description} · 采集异常 {type(e).__name__}")
         except Exception as e:
-            report(f"{label} · 采集异常 {type(e).__name__}，新增 {found} 个")
+            for item in group:
+                if item["status"] in ("queued", "login"):
+                    item.update(status="failed", error=type(e).__name__)
+            report(batch, f"{label} · 登录异常 {type(e).__name__}")
         finally:
             await page.close()
+    total = sum(item["added"] for item in batch["items"])
+    partial = any(item["status"] != "done" for item in batch["items"])
+    hint = "，请检查登录或每站上限" if partial else ("，请检查搜索条件或登录状态" if not total else "")
+    finish(batch, "partial" if partial else "completed", f"搜索结束，新增 {total} 个岗位" + hint)
 
 
 def can_send(j):
@@ -412,32 +463,44 @@ def can_send(j):
 
 
 async def deliver(ctx, approvals, attachment=None):
+    batch = state.get("batches", {}).get("delivery")
+    if not batch or batch["status"] != "running":
+        batch = batches.begin(state, "delivery", batches.delivery_items(approvals, state["jobs"]))
     p = profile()
     candidate = Resume(name=p.name, phone=p.phone, email=p.email, summary=p.text, skills=keywords(p.skills))
-    for key, code in approvals.items():
+    for index, (key, code) in enumerate(approvals.items()):
+        item = batch["items"][index]
         j = entry(key)
         info = view(j)
         if info["approval"] != code or not can_send(info):
-            report("确认信息有变化，已停止")
+            finish(batch, "stopped", "确认信息有变化，已停止")
             return
         upload = attachment if j["site"] == "generic" else None
         person = candidate.model_copy(update={"resume_file": upload})
         engine = REGISTRY[Platform(j["site"])](person, dry_run=False, allow_resume_upload=bool(upload))
         page = await ctx.new_page()
-        report(j["title"] + " · 等待登录或验证")
+        label = " · ".join(filter(None, (SITES[j["site"]][0], j["company"], j["title"])))
+        item["status"] = "login"
+        report(batch, label + " · 等待登录或验证")
         if not await engine.ensure_login(page):
-            report("登录未完成，已停止")
+            item["status"] = "no_login"
+            finish(batch, "stopped", label + " · 登录未完成，已停止")
             return
         # Reserve durably before the first external action, including on interruption.
         j.update(attempted=True, stage="待核实")
-        report(j["title"] + " · 已开始执行，请核实平台结果")
+        item["status"] = "sending"
+        report(batch, label + " · 正在执行")
         result = await engine.apply(page, as_job(j), info["greeting"])
         j["result"] = result.message[:240]
-        report(j["title"] + " · " + j["result"])
+        item.update(status=result.outcome.value, result=j["result"])
+        report(batch, label + " · " + j["result"])
         await page.close()
         if result.outcome.value not in ("submitted", "already"):
+            finish(batch, "stopped", label + " · " + (j["result"] or "执行异常，已停止"))
             return
-        await asyncio.sleep(4)
+        if index + 1 < len(approvals):
+            await asyncio.sleep(4)
+    finish(batch, "completed", "本批执行完毕，请到原站核实沟通或投递结果")
 
 
 async def deliver_batch(ctx, approvals, pdf):
@@ -449,18 +512,26 @@ async def deliver_batch(ctx, approvals, pdf):
         await deliver(ctx, approvals, str(attachment))
 
 
-def start(work):
-    global task, progress
-    progress = "正在启动浏览器"
-    task = asyncio.create_task(browser_work(work))
+def start(kind, items, work):
+    global task
+    batch = batches.begin(state, kind, items)
+    save()
+    task = asyncio.create_task(browser_work(work, batch))
+    # Cancellation may arrive before the coroutine ever starts.
+    def on_done(future):
+        if future.cancelled() and batch["status"] == "running":
+            finish(batch, "stopped", "任务已停止")
+    task.add_done_callback(on_done)
 
 
 @app.post("/api/search")
 async def search(query: Search):
     check_idle()
-    if not query.keyword.strip() or not set(query.sites) <= {p.value for p in REGISTRY if p != Platform.GENERIC}:
+    if not set(query.sites) <= {p.value for p in REGISTRY if p != Platform.GENERIC}:
         raise HTTPException(400, "请选择可搜索的平台并填写关键词")
-    start(lambda ctx: collect(ctx, query))
+    start("search", batches.search_items(query), lambda ctx: collect(ctx, query))
+    state["batches"]["search"]["query"] = query.model_dump()
+    save()
 
 
 @app.post("/api/send")
@@ -479,7 +550,8 @@ async def send(data: Send):
     if pdf and (not pdf.startswith(b"%PDF-") or len(pdf) > 10000000 or
                 not any(entry(key)["site"] == "generic" for key in data.approvals)):
         raise HTTPException(400, "企业官网申请仅支持 10 MB 以内的 PDF 附件")
-    start(lambda ctx: deliver_batch(ctx, data.approvals, pdf))
+    start("delivery", batches.delivery_items(data.approvals, state["jobs"]),
+          lambda ctx: deliver_batch(ctx, data.approvals, pdf))
 
 
 @app.post("/api/stop")

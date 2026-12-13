@@ -23,6 +23,35 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
             except Exception:
                 time.sleep(.3)
         page.locator("#search").wait_for()
+        page.locator("#keywords").click()
+        page.locator('#keywords-menu [value="产品经理"]').check()
+        page.locator('#keywords-menu [value="产品运营"]').check()
+        page.locator("#keywords").fill("设计、运营，运营")
+        page.locator("#keywords").press("Enter")
+        page.get_by_role("button", name="移除设计", exact=True).click()
+        page.locator("#cities").click()
+        page.locator('#cities-menu [value="上海"]').check()
+        page.locator('#cities-menu [value="杭州"]').check()
+        page.locator('#cities-menu [data-done]').click()
+        page.locator('[data-do="all-sites"]').click()
+        assert page.locator("[name=sites]:checked").count() == 5
+        page.locator('[data-do="no-sites"]').click()
+        assert page.locator("[name=sites]:checked").count() == 0
+        page.locator('[name=sites][value=boss]').check()
+        page.locator('[name=sites][value=liepin]').check()
+        requests = []
+        def intercept(route):
+            requests.append(route.request.post_data_json)
+            route.fulfill(json={})
+        page.route("**/api/search", intercept)
+        page.get_by_text("搜索岗位", exact=True).click()
+        page.wait_for_timeout(350)
+        assert requests == [{"sites": ["boss", "liepin"], "keywords": ["产品经理", "产品运营", "运营"],
+                             "cities": ["上海", "杭州"], "limit": 10}], requests
+        page.get_by_text("投递分析", exact=True).click()
+        page.get_by_text("各平台投递情况", exact=True).wait_for()
+        page.get_by_text("平台配置", exact=True).click()
+        assert page.locator(".tags button").count() == 5
         for width in [1440, 960, 390]:
             page.set_viewport_size({"width": width, "height": 840})
             page.screenshot(path=f".local/check-{width}.png", full_page=True)
@@ -38,6 +67,26 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
         page.locator("#review").click()
         page.locator("[data-do=send]").wait_for()
         page.get_by_text("关闭", exact=True).click()
+        # Render a delivery in progress from synthetic state only.
+        page.evaluate("""() => {
+          const j=S.jobs[0];
+          S.jobs=[{...j,stage:"待核实",attempted:true},{...j,id:'second',title:'数据分析',stage:'待核实',attempted:true},{...j,id:'third',title:'产品经理'}];
+          picked.clear();
+          S.busy=true;
+          S.batches.delivery={status:'running',started:'2026-12-13T10:00:00',items:[
+            {id:j.id,site:'boss',status:'submitted',result:'已发送打招呼'},
+            {id:'second',site:'boss',status:'sending'},{id:'third',site:'boss',status:'queued'}]};
+          updateActivity();list();
+          S.busy=false;
+        }""")
+        assert page.locator('progress[aria-label="投递进度"]').get_attribute("value") == "1"
+        page.locator("#details-delivery summary").click()
+        page.get_by_text("已发送打招呼", exact=True).wait_for()
+        assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+        page.set_viewport_size({"width": 1440, "height": 960})
+        page.evaluate("window.scrollTo(0,0)")
+        page.screenshot(path=".local/demo-progress.png")
+        page.reload()
         page.get_by_text("简历与偏好", exact=True).click()
         page.fill("[name=text]", "示例简历")
         page.get_by_text("保存简历与偏好").click()

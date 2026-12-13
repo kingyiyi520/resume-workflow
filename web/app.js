@@ -90,10 +90,8 @@ function download(data, name) {
 }
 async function refresh(redraw = true) {
   S = await api("state");
-  $("#task").innerHTML = S.progress
-    ? `<div class="bar"><span>${html(S.progress)}</span>${S.busy ? btn("stop", "停止任务") : btn("tab:操作记录", "查看记录")}</div>`
-    : "";
   if (redraw) render();
+  else updateActivity();
 }
 function render() {
   $("#nav").innerHTML = Object.entries(icons)
@@ -105,23 +103,7 @@ function render() {
   const p = S.profile;
   if (tab === "岗位工作台") {
     main.innerHTML =
-      head(
-        tab,
-        p.text
-          ? "已保存本地简历，提交前请核对招聘网站上的简历。"
-          : "可以先搜索岗位，或在「简历与偏好」导入简历。",
-        file("jobs", "导入岗位", ".csv,.xlsx,.db,.sqlite") +
-          btn("add", "＋ 添加岗位"),
-      ) +
-      `<form id="search" class="panel"><div class="search">${field("keyword", "目标岗位", p.keyword, "search", 'required placeholder="职位名称或关键词"')}${field("city", "工作城市", p.city.split(/[,，]/)[0], "text", 'placeholder="不限"')}${field("limit", "每站上限", 10, "number", 'min="1" max="50" required')}<button class="primary">搜索岗位</button></div>
- <div class="row choices">${Object.entries(S.sites)
-   .slice(0, 5)
-   .map(
-     ([k, n], i) =>
-       `<label><input type="checkbox" name="sites" value="${k}" ${i === 0 ? "checked" : ""}>${n}</label>`,
-   )
-   .join("")}</div>
- <small>搜索只采集岗位。请在弹出的浏览器里登录，验证码由你完成。</small></form>
+      dashboardHeader(p) + `
  <section class="metrics"></section>
  <section><div class="bar"><h2>岗位清单</h2><div class="row">${btn("export", "导出 CSV")}<button type="button" id="review" class="primary" data-do="review">核对投递</button></div></div>
  <div id="filters"><input id="word" type="search" aria-label="搜索清单" placeholder="查找岗位或公司" value="${html(word)}"><select aria-label="筛选平台" id="platform"><option value="">全部平台</option>${Object.entries(
@@ -135,6 +117,7 @@ function render() {
      "",
    )}</select><select aria-label="筛选进度" id="stage"><option value="">所有进度</option>${options([...S.stages, "已筛除"], filter)}</select></div>
  <div id="list"></div></section>`;
+    setupSearch();
     $("#word").oninput = (e) => {
       word = e.target.value;
       list();
@@ -195,6 +178,7 @@ function render() {
  <div class="line"><b>FindJobs</b><p>内置五个招聘平台和企业官网表单适配器。官网岗位请手动添加 HTTPS 链接。实习僧和牛客需前往原站投递。</p></div></section>
  <section><h2>模型设置</h2><p>${S.ai ? "已配置模型。" : "尚未配置模型，请按 README 设置环境变量。"}只有点击 AI 功能时，才会将简历正文和相关材料发给所配置的模型。</p><p>技能覆盖率在本地计算，按岗位描述及标题中出现的技能数占简历技能数的比例显示。</p></section>`;
   }
+  updateActivity();
 }
 function list() {
   let base = S.jobs.filter(
@@ -265,6 +249,14 @@ document.addEventListener("click", async (e) => {
       tab = arg;
       render();
       window.scrollTo(0, 0);
+    }
+    if (cmd === "mode") {
+      analytics = arg === "analysis";
+      render();
+    }
+    if (cmd === "all-sites" || cmd === "no-sites") {
+      $$('#search input[name="sites"]').forEach(el => el.checked = cmd === "all-sites");
+      updateScope();
     }
     if (cmd === "close") modal.close();
     if (cmd === "launch") {
@@ -337,6 +329,7 @@ document.addEventListener("click", async (e) => {
       picked.clear();
       modal.close();
       await refresh();
+      $("#activity")?.scrollIntoView({block:"start"});
     }
     if (cmd === "practice") {
       await api("practice", { text: quiz.text, answer: $("#answer").value });
@@ -411,13 +404,20 @@ document.addEventListener("submit", async (e) => {
       return;
     }
     if (form.id === "search") {
-      data.sites = f.getAll("sites");
-      if (!data.sites.length) throw Error("请至少选择一个平台");
-      await api("search", data);
+      if (!$$(".multi").every(box => box.finish())) return;
+      updateScope();
+      if (!draft.keywords.length) throw Error("请至少选择一个目标岗位");
+      if (!draft.sites.length) throw Error("请至少选择一个平台");
+      await api("search", draft);
+      await refresh();
+      $("#activity")?.scrollIntoView({block:"nearest"});
+      return;
     }
     if (form.id === "profile") {
       data.outsourcing = f.has("outsourcing");
       await api("profile", data);
+      draft = {...(draft || S.batches.search?.query || {sites:["boss"],limit:10}),
+        keywords:splitTerms(data.keyword),cities:splitTerms(data.city)};
       picked.clear();
       notify("简历与偏好已保存");
     }
@@ -437,13 +437,17 @@ document.addEventListener("submit", async (e) => {
   }
 });
 refresh().catch((e) => notify(e.message));
+let polling = false;
 setInterval(async () => {
-  if (S?.busy)
+  if (S?.busy && !polling)
     try {
+      polling = true;
       await refresh(false);
-      if (!modal.open && tab === "岗位工作台") list();
+      if (tab === "岗位工作台") list();
       if (tab === "操作记录") render();
     } catch (e) {
       notify("无法连接本地服务");
+    } finally {
+      polling = false;
     }
-}, 2000);
+}, 1000);
